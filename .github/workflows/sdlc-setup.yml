@@ -72,21 +72,29 @@ jobs:
                 console.log(`✅ Ruleset created for ${branch}`);
               } catch (rulesetErr) {
                 if (rulesetErr.status !== 403 && rulesetErr.status !== 422) throw rulesetErr;
-                // Fall back to classic branch protection (works on Free plan for private repos)
-                console.log(`ℹ️ Rulesets not available (${rulesetErr.status}) — using classic branch protection for ${branch}`);
-                await github.request('PUT /repos/{owner}/{repo}/branches/{branch}/protection', {
-                  owner, repo, branch,
-                  required_status_checks: { strict: true, checks },
-                  enforce_admins: false,
-                  required_pull_request_reviews: {
-                    required_approving_review_count: approvals,
-                    dismiss_stale_reviews: true,
-                  },
-                  restrictions: null,
-                  allow_force_pushes: false,
-                  allow_deletions: false,
-                });
-                console.log(`✅ Classic branch protection set for ${branch}`);
+                // Fall back to classic branch protection (works on Pro/Team or Public repos)
+                console.log(`ℹ️ Rulesets not available (${rulesetErr.status}) — attempting classic branch protection for ${branch}`);
+                try {
+                  await github.request('PUT /repos/{owner}/{repo}/branches/{branch}/protection', {
+                    owner, repo, branch,
+                    required_status_checks: { strict: true, checks },
+                    enforce_admins: false,
+                    required_pull_request_reviews: {
+                      required_approving_review_count: approvals,
+                      dismiss_stale_reviews: true,
+                    },
+                    restrictions: null,
+                    allow_force_pushes: false,
+                    allow_deletions: false,
+                  });
+                  console.log(`✅ Classic branch protection set for ${branch}`);
+                } catch (classicErr) {
+                  if (classicErr.status === 403 && classicErr.message.includes('Upgrade to GitHub Pro')) {
+                    console.log(`⚠️ Branch protection skipped for ${branch}: Repository is private and on a Free plan. SDLC checks will still run on PRs, but branch protection cannot be strictly enforced without upgrading to GitHub Pro/Team.`);
+                  } else {
+                    throw classicErr;
+                  }
+                }
               }
             }
 
