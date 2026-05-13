@@ -3,9 +3,9 @@ name: SDLC Setup (run once)
 # This workflow creates branch protection rulesets using YOUR repo's
 # built-in GITHUB_TOKEN — sdlc-state never gets admin access to your repo.
 #
-# Prerequisites (one-time, in repo Settings → Actions → General):
-#   ✅ "Allow GitHub Actions to request the administration permission"
-#      must be enabled, OR add a PAT with repo scope as secret SDLC_SETUP_PAT.
+# ℹ️ Note: On GitHub Free plan, rulesets can be created but won't be enforced
+#    for private repositories until you upgrade to GitHub Team or Pro.
+#    The SDLC enforce workflow checks will still run on every PR.
 #
 # Run it ONCE from the Actions tab after merging the setup PR.
 # You can delete this file afterwards.
@@ -14,12 +14,13 @@ on:
   workflow_dispatch:
     inputs:
       setup_pat:
-        description: 'Optional: PAT with repo scope (overrides GITHUB_TOKEN for ruleset creation)'
+        description: 'Optional PAT to override GITHUB_TOKEN. Fine-grained PAT: Administration=write. Classic PAT: repo scope.'
         required: false
         type: string
 
 permissions:
   contents: read
+  administration: write
 
 jobs:
   create-rulesets:
@@ -32,81 +33,71 @@ jobs:
           script: |
             const { owner, repo } = context.repo;
 
-            async function upsertRuleset(config) {
-              let existing;
+            const devBranch = '{{DEV_BRANCH}}';
+            const mainApprovals = parseInt('{{MAIN_APPROVALS}}', 10);
+            const releasePrefix = '{{RELEASE_PREFIX}}';
+            const releaseApprovals = parseInt('{{RELEASE_APPROVALS}}', 10);
+
+            async function upsertRuleset(name, branchPattern, approvals) {
+              // Check if ruleset already exists
+              let existingId = null;
               try {
                 const { data } = await github.request('GET /repos/{owner}/{repo}/rulesets', { owner, repo });
-                existing = data.find(r => r.name === config.name);
-              } catch {}
+                const existing = data.find(r => r.name === name);
+                if (existing) existingId = existing.id;
+              } catch (err) {
+                console.log(`Could not list rulesets: ${err.message}`);
+              }
 
-              if (existing) {
+              const config = {
+                name,
+                target: 'branch',
+                enforcement: 'active',
+                conditions: {
+                  ref_name: {
+                    include: [`refs/heads/${branchPattern}`],
+                    exclude: [],
+                  },
+                },
+                rules: [
+                  {
+                    type: 'pull_request',
+                    parameters: {
+                      required_approving_review_count: approvals,
+                      dismiss_stale_reviews_on_push: true,
+                      require_last_push_approval: false,
+                      require_code_owner_review: false,
+                      required_review_thread_resolution: false,
+                    },
+                  },
+                  {
+                    type: 'required_status_checks',
+                    parameters: {
+                      strict_required_status_checks_policy: false,
+                      required_status_checks: [{ context: 'SDLC Enforce' }],
+                    },
+                  },
+                  { type: 'non_fast_forward' },
+                ],
+              };
+
+              if (existingId) {
                 await github.request('PUT /repos/{owner}/{repo}/rulesets/{ruleset_id}', {
-                  owner, repo, ruleset_id: existing.id, ...config,
+                  owner, repo, ruleset_id: existingId, ...config,
                 });
-                console.log(`Updated ruleset: ${config.name}`);
+                console.log(`✅ Updated ruleset: ${name}`);
               } else {
                 await github.request('POST /repos/{owner}/{repo}/rulesets', {
                   owner, repo, ...config,
                 });
-                console.log(`Created ruleset: ${config.name}`);
-              }
-            }
-
-            // Helper: try rulesets first (Pro/Team/Enterprise), fall back to classic branch protection (Free)
-            async function protectBranch(branch, approvals, extraChecks) {
-              const checks = ['SDLC Enforce', ...(extraChecks || [])].map(c => ({ context: c }));
-              try {
-                // Try repository rulesets (requires GitHub Pro for private repos)
-                await github.request('POST /repos/{owner}/{repo}/rulesets', {
-                  owner, repo,
-                  name: `sdlc-${branch}-protection`,
-                  target: 'branch',
-                  enforcement: 'active',
-                  conditions: { ref_name: { include: [`refs/heads/${branch}`], exclude: [] } },
-                  rules: [
-                    { type: 'pull_request', parameters: { required_approving_review_count: approvals, dismiss_stale_reviews_on_push: true, require_last_push_approval: false, require_code_owner_review: false, required_review_thread_resolution: false } },
-                    { type: 'required_status_checks', parameters: { strict_required_status_checks_policy: true, required_status_checks: checks.map(c => ({ context: c.context })) } },
-                    { type: 'non_fast_forward' },
-                  ],
-                });
-                console.log(`✅ Ruleset created for ${branch}`);
-              } catch (rulesetErr) {
-                if (rulesetErr.status !== 403 && rulesetErr.status !== 422) throw rulesetErr;
-                // Fall back to classic branch protection (works on Pro/Team or Public repos)
-                console.log(`ℹ️ Rulesets not available (${rulesetErr.status}) — attempting classic branch protection for ${branch}`);
-                try {
-                  await github.request('PUT /repos/{owner}/{repo}/branches/{branch}/protection', {
-                    owner, repo, branch,
-                    required_status_checks: { strict: true, checks },
-                    enforce_admins: false,
-                    required_pull_request_reviews: {
-                      required_approving_review_count: approvals,
-                      dismiss_stale_reviews: true,
-                    },
-                    restrictions: null,
-                    allow_force_pushes: false,
-                    allow_deletions: false,
-                  });
-                  console.log(`✅ Classic branch protection set for ${branch}`);
-                } catch (classicErr) {
-                  if (classicErr.status === 403 && classicErr.message.includes('Upgrade to GitHub Pro')) {
-                    console.log(`⚠️ Branch protection skipped for ${branch}: Repository is private and on a Free plan. SDLC checks will still run on PRs, but branch protection cannot be strictly enforced without upgrading to GitHub Pro/Team.`);
-                  } else {
-                    throw classicErr;
-                  }
-                }
+                console.log(`✅ Created ruleset: ${name}`);
               }
             }
 
             try {
-              const devBranch = '{{DEV_BRANCH}}';
-              const mainApprovals = parseInt('{{MAIN_APPROVALS}}', 10);
-              const releasePrefix = '{{RELEASE_PREFIX}}';
-              const releaseApprovals = parseInt('{{RELEASE_APPROVALS}}', 10);
-
-              await protectBranch(devBranch, mainApprovals);
-              await protectBranch(`${releasePrefix}*`, releaseApprovals);
-              console.log('✅ Branch protection configured for dev and release branches. You can delete sdlc-setup.yml from this repo.');
+              await upsertRuleset(`sdlc-${devBranch}-protection`, devBranch, mainApprovals);
+              await upsertRuleset(`sdlc-release-protection`, `${releasePrefix}*`, releaseApprovals);
+              console.log('✅ Rulesets configured. You can delete sdlc-setup.yml from this repo.');
             } catch (err) {
-              core.setFailed(`Branch protection setup failed (${err.status}): ${err.message}`);
+              core.setFailed(`Ruleset setup failed (${err.status}): ${err.message}`);
             }
