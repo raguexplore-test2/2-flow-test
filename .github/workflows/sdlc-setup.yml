@@ -52,15 +52,13 @@ jobs:
               }
             }
 
-            const { owner, repo: repoName } = context.repo;
-
             // Helper: try rulesets first (Pro/Team/Enterprise), fall back to classic branch protection (Free)
             async function protectBranch(branch, approvals, extraChecks) {
-              const checks = ['SDLC Enforce', ...extraChecks].map(c => ({ context: c }));
+              const checks = ['SDLC Enforce', ...(extraChecks || [])].map(c => ({ context: c }));
               try {
                 // Try repository rulesets (requires GitHub Pro for private repos)
                 await github.request('POST /repos/{owner}/{repo}/rulesets', {
-                  owner, repo: repoName,
+                  owner, repo,
                   name: `sdlc-${branch}-protection`,
                   target: 'branch',
                   enforcement: 'active',
@@ -77,7 +75,7 @@ jobs:
                 // Fall back to classic branch protection (works on Free plan for private repos)
                 console.log(`ℹ️ Rulesets not available (${rulesetErr.status}) — using classic branch protection for ${branch}`);
                 await github.request('PUT /repos/{owner}/{repo}/branches/{branch}/protection', {
-                  owner, repo: repoName, branch,
+                  owner, repo, branch,
                   required_status_checks: { strict: true, checks },
                   enforce_admins: false,
                   required_pull_request_reviews: {
@@ -93,8 +91,8 @@ jobs:
             }
 
             try {
-              await protectBranch('main', 1);
-              await protectBranch('staging/*', 1);
+              await protectBranch('{{DEV_BRANCH}}', {{MAIN_APPROVALS}});
+              await protectBranch('{{RELEASE_PREFIX}}*', {{RELEASE_APPROVALS}});
               console.log('✅ Branch protection configured for dev and release branches. You can delete sdlc-setup.yml from this repo.');
             } catch (err) {
               core.setFailed(`Branch protection setup failed (${err.status}): ${err.message}`);
