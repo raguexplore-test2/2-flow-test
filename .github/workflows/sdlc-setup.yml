@@ -1,0 +1,101 @@
+name: SDLC Setup (run once)
+
+# This workflow creates branch protection rulesets using YOUR repo's
+# built-in GITHUB_TOKEN — sdlc-state never gets admin access to your repo.
+#
+# Prerequisites (one-time, in repo Settings → Actions → General):
+#   ✅ "Allow GitHub Actions to request the administration permission"
+#      must be enabled, OR add a PAT with repo scope as secret SDLC_SETUP_PAT.
+#
+# Run it ONCE from the Actions tab after merging the setup PR.
+# You can delete this file afterwards.
+
+on:
+  workflow_dispatch:
+    inputs:
+      setup_pat:
+        description: 'Optional: PAT with repo scope (overrides GITHUB_TOKEN for ruleset creation)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  create-rulesets:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create branch protection rulesets
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ inputs.setup_pat || secrets.SDLC_SETUP_PAT || secrets.GITHUB_TOKEN }}
+          script: |
+            const { owner, repo } = context.repo;
+
+            async function upsertRuleset(config) {
+              let existing;
+              try {
+                const { data } = await github.request('GET /repos/{owner}/{repo}/rulesets', { owner, repo });
+                existing = data.find(r => r.name === config.name);
+              } catch {}
+
+              if (existing) {
+                await github.request('PUT /repos/{owner}/{repo}/rulesets/{ruleset_id}', {
+                  owner, repo, ruleset_id: existing.id, ...config,
+                });
+                console.log(`Updated ruleset: ${config.name}`);
+              } else {
+                await github.request('POST /repos/{owner}/{repo}/rulesets', {
+                  owner, repo, ...config,
+                });
+                console.log(`Created ruleset: ${config.name}`);
+              }
+            }
+
+            const { owner, repo: repoName } = context.repo;
+
+            // Helper: try rulesets first (Pro/Team/Enterprise), fall back to classic branch protection (Free)
+            async function protectBranch(branch, approvals, extraChecks) {
+              const checks = ['SDLC Enforce', ...extraChecks].map(c => ({ context: c }));
+              try {
+                // Try repository rulesets (requires GitHub Pro for private repos)
+                await github.request('POST /repos/{owner}/{repo}/rulesets', {
+                  owner, repo: repoName,
+                  name: `sdlc-${branch}-protection`,
+                  target: 'branch',
+                  enforcement: 'active',
+                  conditions: { ref_name: { include: [`refs/heads/${branch}`], exclude: [] } },
+                  rules: [
+                    { type: 'pull_request', parameters: { required_approving_review_count: approvals, dismiss_stale_reviews_on_push: true, require_last_push_approval: false, require_code_owner_review: false, required_review_thread_resolution: false } },
+                    { type: 'required_status_checks', parameters: { strict_required_status_checks_policy: true, required_status_checks: checks.map(c => ({ context: c.context })) } },
+                    { type: 'non_fast_forward' },
+                  ],
+                });
+                console.log(`✅ Ruleset created for ${branch}`);
+              } catch (rulesetErr) {
+                if (rulesetErr.status !== 403 && rulesetErr.status !== 422) throw rulesetErr;
+                // Fall back to classic branch protection (works on Free plan for private repos)
+                console.log(`ℹ️ Rulesets not available (${rulesetErr.status}) — using classic branch protection for ${branch}`);
+                await github.request('PUT /repos/{owner}/{repo}/branches/{branch}/protection', {
+                  owner, repo: repoName, branch,
+                  required_status_checks: { strict: true, checks },
+                  enforce_admins: false,
+                  required_pull_request_reviews: {
+                    required_approving_review_count: approvals,
+                    dismiss_stale_reviews: true,
+                  },
+                  restrictions: null,
+                  allow_force_pushes: false,
+                  allow_deletions: false,
+                });
+                console.log(`✅ Classic branch protection set for ${branch}`);
+              }
+            }
+
+            try {
+              await protectBranch('main', 1);
+              await protectBranch('staging/*', 1);
+              console.log('✅ Branch protection configured for dev and release branches. You can delete sdlc-setup.yml from this repo.');
+            } catch (err) {
+              core.setFailed(`Branch protection setup failed (${err.status}): ${err.message}`);
+            }
