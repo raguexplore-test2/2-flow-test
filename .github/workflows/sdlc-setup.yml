@@ -91,8 +91,13 @@ jobs:
             }
 
             try {
-              await protectBranch('{{DEV_BRANCH}}', {{MAIN_APPROVALS}});
-              await protectBranch('{{RELEASE_PREFIX}}*', {{RELEASE_APPROVALS}});
+              const devBranch = '{{DEV_BRANCH}}';
+              const mainApprovals = parseInt('{{MAIN_APPROVALS}}', 10);
+              const releasePrefix = '{{RELEASE_PREFIX}}';
+              const releaseApprovals = parseInt('{{RELEASE_APPROVALS}}', 10);
+
+              await protectBranch(devBranch, mainApprovals);
+              await protectBranch(`${releasePrefix}*`, releaseApprovals);
               console.log('✅ Branch protection configured for dev and release branches. You can delete sdlc-setup.yml from this repo.');
             } catch (err) {
               core.setFailed(`Branch protection setup failed (${err.status}): ${err.message}`);
